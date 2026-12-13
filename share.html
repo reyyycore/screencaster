@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="hi-Latn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Screen share</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#10141a;color:#e8ecf1;max-width:820px;margin:0 auto;padding:16px}
+  input{font:inherit;padding:10px;border-radius:8px;border:1px solid #3a4453;background:#1a212b;color:inherit;width:100%;box-sizing:border-box}
+  button{font:inherit;padding:10px 18px;border-radius:8px;border:0;background:#2f6fed;color:#fff;cursor:pointer;margin:10px 8px 10px 0}
+  button:disabled{opacity:.4;cursor:default}
+  video{width:100%;background:#000;border-radius:10px;margin-top:10px}
+</style>
+</head>
+<body>
+<h1>Screen live karo</h1>
+<label>Broadcast key (server ke terminal me dikhti hai)<input id="key" type="password"></label>
+<button id="start">Share shuru karo</button>
+<button id="stop" disabled>Band karo</button>
+<p id="status">Band hai</p>
+<label>Dekhne wala link<input id="link" readonly></label>
+<button id="copy">Link copy karo</button>
+<video id="preview" autoplay muted playsinline></video>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+const room = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+const peers = new Map();
+let stream, ws;
+
+$('link').value = `${location.origin}/view?room=${room}`;
+$('copy').onclick = () => { $('link').select(); navigator.clipboard?.writeText($('link').value); };
+
+const signal = (to, data) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'signal', to, data }));
+const count = () => stream && ($('status').textContent = `LIVE: ${peers.size} dekh rahe hain`);
+
+function drop(id) {
+  peers.get(id)?.pc.close();
+  peers.delete(id);
+  count();
+}
+
+async function addViewer(id) {
+  drop(id);
+  const pc = new RTCPeerConnection(ICE);
+  const peer = { pc, queue: [] };
+  peers.set(id, peer);
+  stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+  pc.onicecandidate = (e) => e.candidate && signal(id, { candidate: e.candidate });
+  await pc.setLocalDescription(await pc.createOffer());
+  signal(id, { sdp: pc.localDescription });
+  count();
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', role: 'host', room, key: $('key').value }));
+  ws.onmessage = async (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'error') { stop(); $('status').textContent = m.text; }
+    else if (m.type === 'joined') count();
+    else if (m.type === 'viewer-join') addViewer(m.id);
+    else if (m.type === 'viewer-left') drop(m.id);
+    else if (m.type === 'signal') {
+      const peer = peers.get(m.from);
+      if (!peer) return;
+      if (m.data.sdp) {
+        await peer.pc.setRemoteDescription(m.data.sdp);
+        for (const c of peer.queue.splice(0)) await peer.pc.addIceCandidate(c);
+      } else if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(m.data.candidate);
+      else peer.queue.push(m.data.candidate);
+    }
+  };
+  ws.onclose = () => stream && setTimeout(() => stream && connect(), 2000);
+}
+
+function stop() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+  [...peers.keys()].forEach(drop);
+  ws?.close();
+  $('preview').srcObject = null;
+  $('start').disabled = false;
+  $('stop').disabled = true;
+  $('status').textContent = 'Band hai';
+}
+
+$('start').onclick = async () => {
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    $('status').textContent = 'Is browser me screen share nahi chalta. Computer par Chrome/Edge/Firefox use karo, HTTPS ya localhost par.';
+    return;
+  }
+  $('start').disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
+  } catch {
+    $('start').disabled = false;
+    $('status').textContent = 'Permission nahi mili';
+    return;
+  }
+  $('preview').srcObject = stream;
+  $('stop').disabled = false;
+  stream.getVideoTracks()[0].onended = stop;
+  connect();
+};
+$('stop').onclick = stop;
+</script>
+</body>
+</html>

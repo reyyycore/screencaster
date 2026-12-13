@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="hi-Latn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live screen</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif}
+  video{width:100%;height:100%;object-fit:contain}
+  #status{position:fixed;top:10px;left:10px;background:#000a;padding:6px 10px;border-radius:6px}
+  #sound{position:fixed;top:10px;right:10px;padding:8px 14px;border:0;border-radius:6px;cursor:pointer}
+</style>
+</head>
+<body>
+<video id="video" autoplay muted playsinline controls></video>
+<div id="status">Jud rahe hain...</div>
+<button id="sound">Awaaz on karo</button>
+<script>
+const $ = (id) => document.getElementById(id);
+const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+const room = new URLSearchParams(location.search).get('room') || '';
+let ws, pc, queue = [];
+
+const status = (t) => { $('status').textContent = t; $('status').hidden = !t; };
+$('sound').onclick = () => { $('video').muted = false; $('video').play(); $('sound').hidden = true; };
+
+function reset() {
+  pc?.close();
+  pc = null;
+  queue = [];
+  $('video').srcObject = null;
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => { status('Share shuru hone ka intezaar...'); ws.send(JSON.stringify({ type: 'join', role: 'viewer', room })); };
+  let chain = Promise.resolve();
+  ws.onmessage = (e) => { chain = chain.then(() => handle(JSON.parse(e.data))).catch(console.error); };
+  ws.onclose = () => { reset(); status('Connection toota, dobara jod rahe hain...'); setTimeout(connect, 2000); };
+}
+
+async function handle(m) {
+  if (m.type === 'host-left') { reset(); return status('Share band ho gaya'); }
+  if (m.type !== 'signal') return;
+  if (m.data.sdp) {
+    reset();
+    const peer = (pc = new RTCPeerConnection(ICE));
+    peer.ontrack = (e) => { $('video').srcObject = e.streams[0]; };
+    peer.onicecandidate = (e) => e.candidate && ws.send(JSON.stringify({ type: 'signal', data: { candidate: e.candidate } }));
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === 'connected') status('');
+      if (peer.connectionState === 'failed') status('Video connect nahi hua (network ko TURN server chahiye)');
+    };
+    await peer.setRemoteDescription(m.data.sdp);
+    await peer.setLocalDescription(await peer.createAnswer());
+    ws.send(JSON.stringify({ type: 'signal', data: { sdp: peer.localDescription } }));
+    for (const c of queue.splice(0)) await peer.addIceCandidate(c);
+  } else if (pc?.remoteDescription) await pc.addIceCandidate(m.data.candidate);
+  else queue.push(m.data.candidate);
+}
+
+if (/^[a-z0-9]{6,32}$/.test(room)) connect();
+else status('Link galat hai');
+</script>
+</body>
+</html>
